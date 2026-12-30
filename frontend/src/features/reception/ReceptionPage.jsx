@@ -1,10 +1,27 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { UserPlus, Search, ClipboardPlus, Volume2, Printer, ShieldAlert } from 'lucide-react';
+import {
+  UserPlus,
+  Search,
+  ClipboardPlus,
+  Volume2,
+  Printer,
+  ShieldAlert,
+  Pencil,
+  Ban,
+} from 'lucide-react';
 import apiClient from '@/shared/api/client.js';
 import { useDebounce } from '@/shared/hooks/useDebounce.js';
 import { calculateAge, formatTime } from '@/shared/utils/formatDate.js';
-import { Button, Input, Modal, Table, StatusBadge, EmptyState } from '@/shared/components/index.js';
+import {
+  Button,
+  Input,
+  Modal,
+  Table,
+  StatusBadge,
+  EmptyState,
+  Can,
+} from '@/shared/components/index.js';
 import PatientFormModal from './PatientFormModal.jsx';
 
 export default function ReceptionPage() {
@@ -12,12 +29,15 @@ export default function ReceptionPage() {
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 250);
 
-  const [newPatientOpen, setNewPatientOpen] = useState(false);
+  const [patientModalOpen, setPatientModalOpen] = useState(false);
+  const [editingPatient, setEditingPatient] = useState(null);
   const [visitModalPatient, setVisitModalPatient] = useState(null);
   const [selectedPoliId, setSelectedPoliId] = useState('poli-umum');
   const [visitComplaint, setVisitComplaint] = useState('');
+  const [cancelVisitTarget, setCancelVisitTarget] = useState(null);
+  const [cancelReason, setCancelReason] = useState('');
   const [printTicket, setPrintTicket] = useState(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState({ type: 'success', text: '' });
 
   const { data: patients = [] } = useQuery({
     queryKey: ['patients', debouncedSearch],
@@ -41,13 +61,28 @@ export default function ReceptionPage() {
     queryFn: async () => (await apiClient.get('/master/all')).data,
   });
 
-  const createPatientMut = useMutation({
-    mutationFn: (payload) => apiClient.post('/patients', payload),
-    onSuccess: (res) => {
+  const savePatientMut = useMutation({
+    mutationFn: ({ payload, id }) =>
+      id ? apiClient.put(`/patients/${id}`, payload) : apiClient.post('/patients', payload),
+    onSuccess: (res, vars) => {
       queryClient.invalidateQueries({ queryKey: ['patients'] });
-      setNewPatientOpen(false);
-      setVisitModalPatient(res.data);
-      setNotice(`Pasien ${res.data.name} berhasil terdaftar dengan nomor ${res.data.rmNumber}.`);
+      setPatientModalOpen(false);
+      setEditingPatient(null);
+      if (!vars.id) {
+        setVisitModalPatient(res.data);
+        setNotice({
+          type: 'success',
+          text: `Pasien ${res.data.name} berhasil terdaftar dengan nomor ${res.data.rmNumber}.`,
+        });
+      } else {
+        setNotice({
+          type: 'success',
+          text: `Profil pasien ${res.data.name} berhasil diperbarui.`,
+        });
+      }
+    },
+    onError: (err) => {
+      setNotice({ type: 'error', text: err.response?.data?.message || 'Aksi ditolak sistem.' });
     },
   });
 
@@ -59,7 +94,13 @@ export default function ReceptionPage() {
       setVisitModalPatient(null);
       setVisitComplaint('');
       setPrintTicket(res.data);
-      setNotice(`Kunjungan dibuat! Nomor antrean ${res.data.queueNumber} (${res.data.poliName}).`);
+      setNotice({
+        type: 'success',
+        text: `Kunjungan dibuat! Nomor antrean ${res.data.queueNumber} (${res.data.poliName}).`,
+      });
+    },
+    onError: (err) => {
+      setNotice({ type: 'error', text: err.response?.data?.message || 'Gagal membuat kunjungan.' });
     },
   });
 
@@ -68,7 +109,27 @@ export default function ReceptionPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['visits'] });
       queryClient.invalidateQueries({ queryKey: ['queue-display'] });
-      setNotice('Nomor antrean dipanggil ke Layar TV Antrean.');
+      setNotice({ type: 'success', text: 'Nomor antrean dipanggil ke Layar TV Antrean.' });
+    },
+    onError: (err) => {
+      setNotice({ type: 'error', text: err.response?.data?.message || 'Gagal memanggil antrean.' });
+    },
+  });
+
+  const cancelVisitMut = useMutation({
+    mutationFn: ({ visitId, reason }) => apiClient.patch(`/visits/${visitId}/cancel`, { reason }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['visits'] });
+      queryClient.invalidateQueries({ queryKey: ['queue-display'] });
+      setCancelVisitTarget(null);
+      setCancelReason('');
+      setNotice({
+        type: 'success',
+        text: 'Kunjungan berhasil dibatalkan (soft-void) dan dicatat di Audit Log.',
+      });
+    },
+    onError: (err) => {
+      setNotice({ type: 'error', text: err.response?.data?.message || 'Gagal membatalkan kunjungan.' });
     },
   });
 
@@ -91,20 +152,33 @@ export default function ReceptionPage() {
         <div>
           <h1 className="text-xl font-extrabold text-slate-900">Pendaftaran &amp; Antrean Hari Ini</h1>
           <p className="text-xs text-slate-500">
-            Cari pasien terdaftar, registrasi pasien baru (RM otomatis), buat kunjungan, &amp; pantau
+            Cari pasien terdaftar, registrasi/ubah profil pasien, buat kunjungan, &amp; kelola
             antrean poli.
           </p>
         </div>
-        <Button onClick={() => setNewPatientOpen(true)}>
-          <UserPlus className="h-4 w-4" />
-          Daftar Pasien Baru
-        </Button>
+        <Can permission="patients:create">
+          <Button
+            onClick={() => {
+              setEditingPatient(null);
+              setPatientModalOpen(true);
+            }}
+          >
+            <UserPlus className="h-4 w-4" />
+            Daftar Pasien Baru
+          </Button>
+        </Can>
       </div>
 
-      {notice && (
-        <div className="no-print flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice('')} className="underline">
+      {notice.text && (
+        <div
+          className={`no-print flex items-center justify-between rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+            notice.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice({ type: 'success', text: '' })} className="underline">
             Tutup
           </button>
         </div>
@@ -171,10 +245,27 @@ export default function ReceptionPage() {
               headerClass: 'text-right',
               cellClass: 'text-right',
               render: (p) => (
-                <Button size="xs" onClick={() => setVisitModalPatient(p)}>
-                  <ClipboardPlus className="h-3.5 w-3.5" />
-                  Buat Kunjungan
-                </Button>
+                <div className="flex justify-end gap-1.5">
+                  <Can permission="patients:update">
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        setEditingPatient(p);
+                        setPatientModalOpen(true);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Ubah
+                    </Button>
+                  </Can>
+                  <Can permission="visits:create">
+                    <Button size="xs" onClick={() => setVisitModalPatient(p)}>
+                      <ClipboardPlus className="h-3.5 w-3.5" />
+                      Kunjungan
+                    </Button>
+                  </Can>
+                </div>
               ),
             },
           ]}
@@ -183,9 +274,17 @@ export default function ReceptionPage() {
               title="Pasien tidak ditemukan"
               description="Daftarkan sebagai pasien baru untuk mendapatkan nomor RM otomatis."
               action={
-                <Button size="sm" onClick={() => setNewPatientOpen(true)}>
-                  Daftar Pasien Baru
-                </Button>
+                <Can permission="patients:create">
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setEditingPatient(null);
+                      setPatientModalOpen(true);
+                    }}
+                  >
+                    Daftar Pasien Baru
+                  </Button>
+                </Can>
               }
             />
           }
@@ -231,7 +330,16 @@ export default function ReceptionPage() {
             {
               key: 'status',
               label: 'Status',
-              render: (v) => <StatusBadge status={v.status} />,
+              render: (v) => (
+                <div>
+                  <StatusBadge status={v.status} />
+                  {v.cancelledReason && (
+                    <span className="mt-0.5 block text-[11px] text-red-600">
+                      Alasan: {v.cancelledReason}
+                    </span>
+                  )}
+                </div>
+              ),
             },
             {
               key: 'actions',
@@ -241,14 +349,28 @@ export default function ReceptionPage() {
               render: (v) => (
                 <div className="flex justify-end gap-1.5">
                   {v.status === 'WAITING' && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => callQueueMut.mutate(v.id)}
-                    >
-                      <Volume2 className="h-3.5 w-3.5" />
-                      Panggil
-                    </Button>
+                    <Can permission="visits:update">
+                      <Button size="xs" variant="outline" onClick={() => callQueueMut.mutate(v.id)}>
+                        <Volume2 className="h-3.5 w-3.5" />
+                        Panggil
+                      </Button>
+                    </Can>
+                  )}
+                  {(v.status === 'WAITING' || v.status === 'CALLED') && (
+                    <Can permission="visits:delete">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                        onClick={() => {
+                          setCancelVisitTarget(v);
+                          setCancelReason('');
+                        }}
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        Batal
+                      </Button>
+                    </Can>
                   )}
                   <Button
                     size="xs"
@@ -259,7 +381,7 @@ export default function ReceptionPage() {
                     }}
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Cetak No.
+                    Cetak
                   </Button>
                 </div>
               ),
@@ -280,12 +402,16 @@ export default function ReceptionPage() {
         </div>
       )}
 
-      {/* New Patient Modal */}
+      {/* Create / Edit Patient Modal */}
       <PatientFormModal
-        isOpen={newPatientOpen}
-        onClose={() => setNewPatientOpen(false)}
-        onSubmit={(payload) => createPatientMut.mutateAsync(payload)}
-        isLoading={createPatientMut.isPending}
+        isOpen={patientModalOpen}
+        initialPatient={editingPatient}
+        onClose={() => {
+          setPatientModalOpen(false);
+          setEditingPatient(null);
+        }}
+        onSubmit={(payload, id) => savePatientMut.mutateAsync({ payload, id })}
+        isLoading={savePatientMut.isPending}
       />
 
       {/* Register Visit Modal */}
@@ -294,9 +420,7 @@ export default function ReceptionPage() {
         onClose={() => setVisitModalPatient(null)}
         title="Registrasi Kunjungan Poli"
         subtitle={
-          visitModalPatient
-            ? `${visitModalPatient.name} (${visitModalPatient.rmNumber})`
-            : ''
+          visitModalPatient ? `${visitModalPatient.name} (${visitModalPatient.rmNumber})` : ''
         }
         size="sm"
         footer={
@@ -304,11 +428,7 @@ export default function ReceptionPage() {
             <Button variant="secondary" onClick={() => setVisitModalPatient(null)}>
               Batal
             </Button>
-            <Button
-              type="submit"
-              form="create-visit-form"
-              disabled={createVisitMut.isPending}
-            >
+            <Button type="submit" form="create-visit-form" disabled={createVisitMut.isPending}>
               {createVisitMut.isPending ? 'Membuat Antrean...' : 'Buat Kunjungan & Nomor'}
             </Button>
           </>
@@ -337,6 +457,43 @@ export default function ReceptionPage() {
             placeholder="Contoh: Demam 2 hari / Gigi belakang ngilu"
           />
         </form>
+      </Modal>
+
+      {/* Soft-Cancel (Void) Visit Modal */}
+      <Modal
+        isOpen={Boolean(cancelVisitTarget)}
+        onClose={() => setCancelVisitTarget(null)}
+        title={`Batalkan Kunjungan (${cancelVisitTarget?.queueNumber || ''})`}
+        subtitle="Data tidak dihapus permanen (Soft-Void) dan alasan pembatalan tercatat di Audit Log."
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCancelVisitTarget(null)}>
+              Tutup
+            </Button>
+            <Button
+              variant="danger"
+              disabled={cancelReason.trim().length < 3 || cancelVisitMut.isPending}
+              onClick={() =>
+                cancelVisitMut.mutate({
+                  visitId: cancelVisitTarget.id,
+                  reason: cancelReason.trim(),
+                })
+              }
+            >
+              Konfirmasi Batalkan (Void)
+            </Button>
+          </>
+        }
+      >
+        <Input
+          as="textarea"
+          rows={3}
+          label="Alasan Pembatalan Wajib *"
+          value={cancelReason}
+          onChange={(e) => setCancelReason(e.target.value)}
+          placeholder="Contoh: Pasien batal menunggu / salah pilih poli"
+        />
       </Modal>
     </div>
   );

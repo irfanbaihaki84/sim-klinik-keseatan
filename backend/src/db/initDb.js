@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { pool } from './pool.js';
+import { PERMISSION_CATALOG, DEFAULT_ROLE_PERMISSIONS } from './permissionsCatalog.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -12,10 +13,40 @@ function todayIso() {
   return new Date(now.getTime() - offset).toISOString().slice(0, 10);
 }
 
+export async function seedPermissions() {
+  for (const p of PERMISSION_CATALOG) {
+    await pool.query(
+      `INSERT INTO permissions (code, resource, action, label, description)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (code) DO UPDATE SET
+         resource = EXCLUDED.resource,
+         action = EXCLUDED.action,
+         label = EXCLUDED.label,
+         description = EXCLUDED.description`,
+      [p.code, p.resource, p.action, p.label, p.description]
+    );
+  }
+
+  const { rows: rpCount } = await pool.query('SELECT COUNT(*)::int AS cnt FROM role_permissions');
+  if (rpCount[0].cnt === 0) {
+    for (const [role, codes] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
+      for (const code of codes) {
+        await pool.query(
+          `INSERT INTO role_permissions (role, permission_code)
+           VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+          [role, code]
+        );
+      }
+    }
+    console.log('[DB] Matriks hak akses CRUD bawaan untuk 8 peran berhasil dibuat.');
+  }
+}
+
 export async function initDatabase() {
   const schemaPath = path.join(__dirname, 'schema.sql');
   const schemaSql = fs.readFileSync(schemaPath, 'utf8');
   await pool.query(schemaSql);
+  await seedPermissions();
 
   const { rows } = await pool.query('SELECT COUNT(*)::int AS cnt FROM users');
   if (rows[0].cnt > 0) {

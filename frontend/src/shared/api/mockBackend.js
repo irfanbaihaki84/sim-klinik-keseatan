@@ -267,6 +267,11 @@ export async function mockApiAdapter(config) {
     return fail(config, 401, 'Sesi berakhir. Silakan login kembali.');
   }
 
+  if (method === 'GET' && pathname === '/auth/me') {
+    const { password, ...safeUser } = currentUser;
+    return ok(config, { user: safeUser });
+  }
+
   // =========================================================================
   // PATIENTS & RECEPTION
   // =========================================================================

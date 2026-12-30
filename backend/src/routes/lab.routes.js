@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
-import { authenticateJwt, requireRoles, recordAudit } from '../middleware/auth.js';
+import { authenticateJwt, requirePermission, recordAudit } from '../middleware/auth.js';
 
 const router = Router();
 router.use(authenticateJwt);
 
-router.get('/', requireRoles('LAB_STAFF', 'DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (_req, res) => {
+router.get('/', requirePermission('lab:read'), async (_req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT lo.*, p.rm_number, p.name AS p_name, p.gender, p.birth_date, p.allergies
@@ -42,7 +42,7 @@ router.get('/', requireRoles('LAB_STAFF', 'DOCTOR_GENERAL', 'DOCTOR_DENTAL'), as
   }
 });
 
-router.post('/', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, res) => {
+router.post('/', requirePermission('lab:create'), async (req, res) => {
   try {
     const { visitId, catalogIds = [], notes = '' } = req.body || {};
     const vRes = await pool.query('SELECT * FROM visits WHERE id = $1', [visitId]);
@@ -83,7 +83,7 @@ router.post('/', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, re
   }
 });
 
-router.put('/:id/results', requireRoles('LAB_STAFF'), async (req, res) => {
+router.put('/:id/results', requirePermission('lab:update'), async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM lab_orders WHERE id = $1', [req.params.id]);
     const order = rows[0];

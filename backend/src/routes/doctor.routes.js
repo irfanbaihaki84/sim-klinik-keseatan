@@ -1,12 +1,22 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
-import { authenticateJwt, requireRoles, recordAudit } from '../middleware/auth.js';
+import {
+  authenticateJwt,
+  requirePermission,
+  recordAudit,
+} from '../middleware/auth.js';
 import { mapPatientRow } from '../services/billing.js';
 
 const router = Router();
 router.use(authenticateJwt);
 
-router.get('/visits/:id', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, res) => {
+function isPoliAllowedForUser(user, visitPoliId) {
+  if (user.role === 'DOCTOR_GENERAL' && visitPoliId !== 'poli-umum') return false;
+  if (user.role === 'DOCTOR_DENTAL' && visitPoliId !== 'poli-gigi') return false;
+  return true;
+}
+
+router.get('/visits/:id', requirePermission('soap:read'), async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT v.*, po.name AS poli_name
@@ -16,6 +26,11 @@ router.get('/visits/:id', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async
     );
     const v = rows[0];
     if (!v) return res.status(404).json({ message: 'Kunjungan tidak ditemukan.' });
+
+    if (!isPoliAllowedForUser(req.user, v.poli_id)) {
+      await recordAudit(req.user, 'ACCESS_DENIED', `Poli scope ditolak pada kunjungan ${v.queue_number}`);
+      return res.status(403).json({ message: 'Anda hanya dapat mengakses kunjungan sesuai poli Anda.' });
+    }
 
     const [patRes, labRes, radRes, rxRes] = await Promise.all([
       pool.query('SELECT * FROM patients WHERE id = $1', [v.patient_id]),
@@ -70,11 +85,23 @@ router.get('/visits/:id', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async
   }
 });
 
-router.put('/visits/:id', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, res) => {
+router.put('/visits/:id', requirePermission('soap:update'), async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM visits WHERE id = $1', [req.params.id]);
     const existing = rows[0];
     if (!existing) return res.status(404).json({ message: 'Kunjungan tidak ditemukan.' });
+
+    if (!isPoliAllowedForUser(req.user, existing.poli_id)) {
+      await recordAudit(req.user, 'ACCESS_DENIED', `Poli scope ditolak saat update SOAP ${existing.queue_number}`);
+      return res.status(403).json({ message: 'Anda tidak berwenang mengubah catatan medis poli lain.' });
+    }
+
+    // State-Locking Rule: Completed or Cancelled visits cannot be modified
+    if (existing.status === 'COMPLETED' || existing.status === 'CANCELLED') {
+      return res.status(409).json({
+        message: 'Rekam medis kunjungan yang sudah COMPLETED/CANCELLED terkunci permanen.',
+      });
+    }
 
     const nextSoap = req.body.soap ? { ...(existing.soap || {}), ...req.body.soap } : existing.soap;
     const nextOdontogram = req.body.odontogram ?? existing.odontogram;

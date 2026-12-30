@@ -5,9 +5,11 @@ import apiClient from '@/shared/api/client.js';
 import { formatCurrency } from '@/shared/utils/formatCurrency.js';
 import { ROLES, ROLE_META } from '@/shared/utils/roleRoutes.js';
 import { Button, Input, Modal, Table, StatusBadge } from '@/shared/components/index.js';
+import PermissionMatrixPanel from './PermissionMatrixPanel.jsx';
 
 const TABS = [
   { id: 'users', label: 'User & Peran' },
+  { id: 'permissions', label: 'Hak Akses (CRUD)' },
   { id: 'polis', label: 'Poli' },
   { id: 'procedures', label: 'Tindakan & Tarif' },
   { id: 'medicines', label: 'Katalog Obat' },
@@ -224,10 +226,12 @@ export default function MasterDataPage() {
             laboratorium.
           </p>
         </div>
-        <Button onClick={openAddModal}>
-          <Plus className="h-4 w-4" />
-          Tambah Data
-        </Button>
+        {tab !== 'permissions' && (
+          <Button onClick={openAddModal}>
+            <Plus className="h-4 w-4" />
+            Tambah Data
+          </Button>
+        )}
       </div>
 
       {notice && (
@@ -256,7 +260,11 @@ export default function MasterDataPage() {
         ))}
       </div>
 
-      <Table data={rows} columns={columnsByTab[tab]} />
+      {tab === 'permissions' ? (
+        <PermissionMatrixPanel />
+      ) : (
+        <Table data={rows} columns={columnsByTab[tab]} />
+      )}
 
       <Modal
         isOpen={modalOpen}

@@ -14,6 +14,7 @@ import radiologyRoutes from './routes/radiology.routes.js';
 import pharmacyRoutes from './routes/pharmacy.routes.js';
 import cashierRoutes from './routes/cashier.routes.js';
 import adminRoutes from './routes/admin.routes.js';
+import permissionsRoutes from './routes/permissions.routes.js';
 
 const app = express();
 
@@ -36,6 +37,7 @@ app.use('/api/queue', queueRoutes);
 app.use('/api/lab-orders', labRoutes);
 app.use('/api/radiology-orders', radiologyRoutes);
 app.use('/api/invoices', cashierRoutes);
+app.use('/api/permissions', permissionsRoutes);
 app.use('/api', receptionRoutes);
 app.use('/api', doctorRoutes);
 app.use('/api', pharmacyRoutes);

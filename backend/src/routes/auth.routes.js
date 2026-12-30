@@ -3,7 +3,13 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { pool } from '../db/pool.js';
 import { config } from '../config.js';
-import { signAccessToken, signRefreshToken, recordAudit } from '../middleware/auth.js';
+import {
+  signAccessToken,
+  signRefreshToken,
+  getEffectivePermissions,
+  authenticateJwt,
+  recordAudit,
+} from '../middleware/auth.js';
 
 const router = Router();
 
@@ -28,12 +34,14 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ message: 'Akun Anda dinonaktifkan. Hubungi Admin Klinik.' });
     }
 
+    const permissions = await getEffectivePermissions(user.id, user.role);
     const safeUser = {
       id: user.id,
       username: user.username,
       name: user.name,
       role: user.role,
       poliId: user.poli_id,
+      permissions,
     };
 
     const accessToken = signAccessToken(safeUser);
@@ -70,6 +78,11 @@ router.post('/refresh', async (req, res) => {
   } catch {
     return res.status(401).json({ message: 'Refresh token tidak valid atau kedaluwarsa.' });
   }
+});
+
+// Returns fresh profile + live effective CRUD permissions
+router.get('/me', authenticateJwt, async (req, res) => {
+  return res.json({ user: req.user });
 });
 
 export default router;

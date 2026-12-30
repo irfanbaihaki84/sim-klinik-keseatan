@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Modal, Input, Button } from '@/shared/components/index.js';
 
 const INITIAL_FORM = {
@@ -12,9 +12,36 @@ const INITIAL_FORM = {
   allergies: '',
 };
 
-export default function PatientFormModal({ isOpen, onClose, onSubmit, isLoading }) {
+export default function PatientFormModal({
+  isOpen,
+  initialPatient = null,
+  onClose,
+  onSubmit,
+  isLoading,
+}) {
   const [form, setForm] = useState(INITIAL_FORM);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialPatient) {
+      setForm({
+        name: initialPatient.name || '',
+        nik: initialPatient.nik || '',
+        gender: initialPatient.gender || 'L',
+        birthDate: initialPatient.birthDate || '1992-05-10',
+        phone: initialPatient.phone || '',
+        paymentType: initialPatient.paymentType || 'UMUM',
+        address: initialPatient.address || '',
+        allergies: Array.isArray(initialPatient.allergies)
+          ? initialPatient.allergies.join(', ')
+          : '',
+      });
+    } else {
+      setForm(INITIAL_FORM);
+    }
+    setError('');
+  }, [isOpen, initialPatient]);
 
   const handleChange = (e) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
@@ -27,16 +54,22 @@ export default function PatientFormModal({ isOpen, onClose, onSubmit, isLoading 
       return;
     }
     setError('');
-    await onSubmit(form);
+    await onSubmit(form, initialPatient?.id || null);
     setForm(INITIAL_FORM);
   };
+
+  const isEdit = Boolean(initialPatient);
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Pendaftaran Pasien Baru"
-      subtitle="Nomor Rekam Medis (RM) akan dibuat otomatis oleh sistem."
+      title={isEdit ? `Ubah Data Pasien (${initialPatient.rmNumber})` : 'Pendaftaran Pasien Baru'}
+      subtitle={
+        isEdit
+          ? 'Perubahan data pasien dicatat otomatis di Audit Log.'
+          : 'Nomor Rekam Medis (RM) akan dibuat otomatis oleh sistem.'
+      }
       size="md"
       footer={
         <>
@@ -44,7 +77,7 @@ export default function PatientFormModal({ isOpen, onClose, onSubmit, isLoading 
             Batal
           </Button>
           <Button type="submit" form="patient-form" disabled={isLoading}>
-            {isLoading ? 'Menyimpan...' : 'Simpan Pasien'}
+            {isLoading ? 'Menyimpan...' : isEdit ? 'Simpan Perubahan' : 'Simpan Pasien'}
           </Button>
         </>
       }

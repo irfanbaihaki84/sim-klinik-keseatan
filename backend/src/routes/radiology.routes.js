@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
-import { authenticateJwt, requireRoles, recordAudit } from '../middleware/auth.js';
+import { authenticateJwt, requirePermission, recordAudit } from '../middleware/auth.js';
 import { uploadRadiologyDataUrl, getRadiologyObjectStream } from '../services/storage.js';
 
 const router = Router();
@@ -31,7 +31,7 @@ router.get('/:id/image', async (req, res) => {
 
 router.use(authenticateJwt);
 
-router.get('/', requireRoles('RADIOLOGY_STAFF', 'DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (_req, res) => {
+router.get('/', requirePermission('radiology:read'), async (_req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT ro.*, p.rm_number, p.name AS p_name, p.gender, p.birth_date, p.allergies
@@ -74,7 +74,7 @@ router.get('/', requireRoles('RADIOLOGY_STAFF', 'DOCTOR_GENERAL', 'DOCTOR_DENTAL
   }
 });
 
-router.post('/', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, res) => {
+router.post('/', requirePermission('radiology:create'), async (req, res) => {
   try {
     const { visitId, examId, clinicalNote = '' } = req.body || {};
     const [vRes, exRes] = await Promise.all([
@@ -105,7 +105,7 @@ router.post('/', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, re
   }
 });
 
-router.put('/:id', requireRoles('RADIOLOGY_STAFF'), async (req, res) => {
+router.put('/:id', requirePermission('radiology:update'), async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM radiology_orders WHERE id = $1', [req.params.id]);
     const order = rows[0];

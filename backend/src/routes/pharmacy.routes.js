@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
-import { authenticateJwt, requireRoles, recordAudit } from '../middleware/auth.js';
+import { authenticateJwt, requirePermission, recordAudit } from '../middleware/auth.js';
 
 const router = Router();
 router.use(authenticateJwt);
 
-router.get('/prescriptions', requireRoles('PHARMACIST', 'DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (_req, res) => {
+router.get('/prescriptions', requirePermission('pharmacy:read'), async (_req, res) => {
   try {
     const [rxRes, medRes] = await Promise.all([
       pool.query(
@@ -51,7 +51,7 @@ router.get('/prescriptions', requireRoles('PHARMACIST', 'DOCTOR_GENERAL', 'DOCTO
   }
 });
 
-router.post('/prescriptions', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, res) => {
+router.post('/prescriptions', requirePermission('prescriptions:create'), async (req, res) => {
   try {
     const { visitId, items = [] } = req.body || {};
     const vRes = await pool.query('SELECT * FROM visits WHERE id = $1', [visitId]);
@@ -99,7 +99,7 @@ router.post('/prescriptions', requireRoles('DOCTOR_GENERAL', 'DOCTOR_DENTAL'), a
 });
 
 // Transactional dispensing + automatic stock deduction
-router.post('/prescriptions/:id/dispense', requireRoles('PHARMACIST'), async (req, res) => {
+router.post('/prescriptions/:id/dispense', requirePermission('pharmacy:update'), async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -153,7 +153,7 @@ router.post('/prescriptions/:id/dispense', requireRoles('PHARMACIST'), async (re
   }
 });
 
-router.post('/pharmacy/stock-in', requireRoles('PHARMACIST', 'ADMIN'), async (req, res) => {
+router.post('/pharmacy/stock-in', requirePermission('stock:create'), async (req, res) => {
   try {
     const { medicineId, qty, note = 'Stok masuk manual' } = req.body || {};
     const numQty = Number(qty);
@@ -193,7 +193,7 @@ router.post('/pharmacy/stock-in', requireRoles('PHARMACIST', 'ADMIN'), async (re
   }
 });
 
-router.get('/pharmacy/stock-mutations', requireRoles('PHARMACIST', 'ADMIN'), async (_req, res) => {
+router.get('/pharmacy/stock-mutations', requirePermission('pharmacy:read'), async (_req, res) => {
   try {
     const { rows } = await pool.query(
       'SELECT * FROM stock_mutations ORDER BY created_at DESC LIMIT 30'

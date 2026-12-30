@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
-import { authenticateJwt, requireRoles, recordAudit } from '../middleware/auth.js';
+import { authenticateJwt, requirePermission, recordAudit } from '../middleware/auth.js';
 import { buildInvoiceDetail } from '../services/billing.js';
 
 const router = Router();
 router.use(authenticateJwt);
 
-router.get('/', requireRoles('CASHIER', 'ADMIN'), async (_req, res) => {
+router.get('/', requirePermission('invoices:read'), async (_req, res) => {
   try {
     const { rows: visits } = await pool.query(
       `SELECT v.*
@@ -23,7 +23,7 @@ router.get('/', requireRoles('CASHIER', 'ADMIN'), async (_req, res) => {
   }
 });
 
-router.post('/:id/pay', requireRoles('CASHIER'), async (req, res) => {
+router.post('/:id/pay', requirePermission('invoices:update'), async (req, res) => {
   try {
     const targetId = req.params.id;
     const invRes = await pool.query(

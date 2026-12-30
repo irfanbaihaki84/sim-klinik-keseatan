@@ -173,6 +173,37 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   detail TEXT NOT NULL
 );
 
+-- Granular CRUD Permissions & Per-User Overrides
+CREATE TABLE IF NOT EXISTS permissions (
+  code TEXT PRIMARY KEY,
+  resource VARCHAR(60) NOT NULL,
+  action VARCHAR(20) NOT NULL,
+  label VARCHAR(150) NOT NULL,
+  description TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+  role VARCHAR(30) NOT NULL,
+  permission_code TEXT NOT NULL REFERENCES permissions(code) ON DELETE CASCADE,
+  PRIMARY KEY (role, permission_code)
+);
+
+CREATE TABLE IF NOT EXISTS user_permission_overrides (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  permission_code TEXT NOT NULL REFERENCES permissions(code) ON DELETE CASCADE,
+  effect VARCHAR(10) NOT NULL CHECK (effect IN ('ALLOW', 'DENY')),
+  updated_by VARCHAR(120) DEFAULT 'System',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, permission_code)
+);
+
+-- Safe soft-delete / void columns for existing tables
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS deactivated_reason TEXT DEFAULT '';
+ALTER TABLE visits ADD COLUMN IF NOT EXISTS cancelled_reason TEXT DEFAULT '';
+ALTER TABLE visits ADD COLUMN IF NOT EXISTS cancelled_by VARCHAR(120);
+ALTER TABLE visits ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_visits_date_poli ON visits(visit_date, poli_id);
 CREATE INDEX IF NOT EXISTS idx_lab_orders_visit ON lab_orders(visit_id);
 CREATE INDEX IF NOT EXISTS idx_rad_orders_visit ON radiology_orders(visit_id);

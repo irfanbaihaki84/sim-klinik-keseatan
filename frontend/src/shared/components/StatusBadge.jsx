@@ -3,6 +3,7 @@ const STATUS_STYLES = {
   CALLED: { label: 'Dipanggil', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
   IN_EXAM: { label: 'Diperiksa', cls: 'bg-sky-100 text-sky-800 border-sky-200' },
   COMPLETED: { label: 'Selesai', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  CANCELLED: { label: 'Dibatalkan (Void)', cls: 'bg-red-50 text-red-700 border-red-200' },
   PENDING: { label: 'Menunggu', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   IN_PROGRESS: { label: 'Diproses', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
   VALIDATED: { label: 'Tervalidasi', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' },

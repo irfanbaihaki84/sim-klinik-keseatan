@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { pool } from '../db/pool.js';
-import { authenticateJwt, requireRoles, recordAudit } from '../middleware/auth.js';
+import { authenticateJwt, requirePermission, recordAudit } from '../middleware/auth.js';
 import { buildInvoiceDetail } from '../services/billing.js';
 
 const router = Router();
 router.use(authenticateJwt);
 
 // Readable by all authenticated staff for dropdowns/catalogs
-router.get('/master/all', async (_req, res) => {
+router.get('/master/all', requirePermission('master:read'), async (_req, res) => {
   try {
     const [usersRes, polisRes, procRes, medRes, labRes, radRes] = await Promise.all([
       pool.query('SELECT id, username, name, role, poli_id, active FROM users ORDER BY created_at ASC'),
@@ -78,7 +78,7 @@ router.get('/master/all', async (_req, res) => {
 });
 
 // Admin-only Master Data CRUD
-router.post('/master/:entity', requireRoles('ADMIN'), async (req, res) => {
+router.post('/master/:entity', requirePermission('master:create'), async (req, res) => {
   try {
     const { entity } = req.params;
     const b = req.body || {};
@@ -139,7 +139,7 @@ const ENTITY_TABLE_MAP = {
   labCatalog: 'lab_catalog',
 };
 
-router.patch('/master/:entity/:id', requireRoles('ADMIN'), async (req, res) => {
+router.patch('/master/:entity/:id', requirePermission('master:update'), async (req, res) => {
   try {
     const table = ENTITY_TABLE_MAP[req.params.entity];
     if (!table) return res.status(400).json({ message: 'Entitas tidak valid.' });
@@ -157,7 +157,7 @@ router.patch('/master/:entity/:id', requireRoles('ADMIN'), async (req, res) => {
   }
 });
 
-router.post('/master/users/:id/reset-password', requireRoles('ADMIN'), async (req, res) => {
+router.post('/master/users/:id/reset-password', requirePermission('master:update'), async (req, res) => {
   try {
     const newPassword = req.body?.newPassword || 'password123';
     const hash = await bcrypt.hash(newPassword, 10);
@@ -174,7 +174,7 @@ router.post('/master/users/:id/reset-password', requireRoles('ADMIN'), async (re
   }
 });
 
-router.get('/admin/reports', requireRoles('ADMIN'), async (req, res) => {
+router.get('/admin/reports', requirePermission('reports:read'), async (req, res) => {
   try {
     const from = req.query.from || null;
     const to = req.query.to || null;

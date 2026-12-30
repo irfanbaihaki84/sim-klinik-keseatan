@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
-import { authenticateJwt, requireRoles, recordAudit } from '../middleware/auth.js';
+import {
+  authenticateJwt,
+  requirePermission,
+  recordAudit,
+} from '../middleware/auth.js';
 import { mapPatientRow } from '../services/billing.js';
 
 const router = Router();
@@ -12,10 +16,12 @@ function todayIso() {
   return new Date(now.getTime() - offset).toISOString().slice(0, 10);
 }
 
-router.get('/patients', async (req, res) => {
+router.get('/patients', requirePermission('patients:read'), async (req, res) => {
   try {
     const q = String(req.query.q || '').trim().toLowerCase();
-    const { rows } = await pool.query('SELECT * FROM patients ORDER BY created_at DESC');
+    const { rows } = await pool.query(
+      'SELECT * FROM patients WHERE active = TRUE ORDER BY created_at DESC'
+    );
     const mapped = rows.map(mapPatientRow).filter((p) => {
       if (!q) return true;
       return `${p.rmNumber} ${p.name} ${p.nik} ${p.phone}`.toLowerCase().includes(q);
@@ -27,7 +33,7 @@ router.get('/patients', async (req, res) => {
   }
 });
 
-router.post('/patients', requireRoles('RECEPTIONIST', 'ADMIN'), async (req, res) => {
+router.post('/patients', requirePermission('patients:create'), async (req, res) => {
   try {
     const { name, nik, gender, birthDate, phone, address, paymentType, allergies } = req.body || {};
     if (!name || String(name).trim().length < 3) {
@@ -44,8 +50,8 @@ router.post('/patients', requireRoles('RECEPTIONIST', 'ADMIN'), async (req, res)
           .filter(Boolean);
 
     const { rows } = await pool.query(
-      `INSERT INTO patients (id, rm_number, nik, name, gender, birth_date, phone, address, payment_type, allergies)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+      `INSERT INTO patients (id, rm_number, nik, name, gender, birth_date, phone, address, payment_type, allergies, active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, TRUE)
        RETURNING *`,
       [
         id,
@@ -69,7 +75,75 @@ router.post('/patients', requireRoles('RECEPTIONIST', 'ADMIN'), async (req, res)
   }
 });
 
-router.get('/visits', async (req, res) => {
+// Update Patient Demographics (requires patients:update)
+router.put('/patients/:id', requirePermission('patients:update'), async (req, res) => {
+  try {
+    const { name, nik, gender, birthDate, phone, address, paymentType, allergies } = req.body || {};
+    if (!name || String(name).trim().length < 3) {
+      return res.status(400).json({ message: 'Nama lengkap minimal 3 karakter.' });
+    }
+    const allergyArr = Array.isArray(allergies)
+      ? allergies
+      : String(allergies || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+    const { rows } = await pool.query(
+      `UPDATE patients
+       SET name = $1, nik = $2, gender = $3, birth_date = $4, phone = $5, address = $6, payment_type = $7, allergies = $8::jsonb
+       WHERE id = $9 AND active = TRUE
+       RETURNING *`,
+      [
+        String(name).trim(),
+        nik || '',
+        gender || 'L',
+        birthDate || '1990-01-01',
+        phone || '',
+        address || '',
+        paymentType || 'UMUM',
+        JSON.stringify(allergyArr),
+        req.params.id,
+      ]
+    );
+    if (!rows[0]) return res.status(404).json({ message: 'Pasien tidak ditemukan.' });
+
+    const updated = mapPatientRow(rows[0]);
+    await recordAudit(req.user, 'UPDATE_PATIENT', `Memperbarui profil pasien ${updated.rmNumber} (${updated.name})`);
+    return res.json(updated);
+  } catch (err) {
+    console.error('[PUT /patients/:id]', err);
+    return res.status(500).json({ message: 'Gagal memperbarui data pasien.' });
+  }
+});
+
+// Soft-delete / Deactivate Patient (NEVER hard-delete medical records!)
+router.patch('/patients/:id/deactivate', requirePermission('patients:delete'), async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 3) {
+      return res.status(400).json({ message: 'Alasan penonaktifan pasien wajib diisi (min. 3 karakter).' });
+    }
+    const { rows } = await pool.query(
+      `UPDATE patients SET active = FALSE, deactivated_reason = $1
+       WHERE id = $2 RETURNING rm_number, name`,
+      [reason, req.params.id]
+    );
+    if (!rows[0]) return res.status(404).json({ message: 'Pasien tidak ditemukan.' });
+
+    await recordAudit(
+      req.user,
+      'DEACTIVATE_PATIENT',
+      `Menonaktifkan (soft-delete) ${rows[0].rm_number} (${rows[0].name}) — Alasan: ${reason}`
+    );
+    return res.json({ id: req.params.id, active: false });
+  } catch (err) {
+    console.error('[PATCH /patients/:id/deactivate]', err);
+    return res.status(500).json({ message: 'Gagal menonaktifkan pasien.' });
+  }
+});
+
+router.get('/visits', requirePermission('visits:read'), async (req, res) => {
   try {
     const poliId = req.query.poliId || null;
     const { rows } = await pool.query(
@@ -83,6 +157,8 @@ router.get('/visits', async (req, res) => {
        ORDER BY v.created_at DESC`,
       [poliId]
     );
+
+    const canReadSoap = req.user.permissions.includes('soap:read');
 
     const data = rows.map((r) => {
       const patient = {
@@ -109,12 +185,13 @@ router.get('/visits', async (req, res) => {
         doctorName: r.doctor_name || '-',
         status: r.status,
         complaint: r.complaint,
+        cancelledReason: r.cancelled_reason || '',
         patient,
         createdAt: r.created_at,
       };
 
-      // RBAC: Receptionist NEVER receives detailed SOAP notes or odontogram
-      if (req.user.role === 'RECEPTIONIST') {
+      // Field-level privacy guard: only users with soap:read receive clinical SOAP & odontogram
+      if (!canReadSoap) {
         return base;
       }
 
@@ -133,7 +210,7 @@ router.get('/visits', async (req, res) => {
   }
 });
 
-router.post('/visits', requireRoles('RECEPTIONIST', 'ADMIN'), async (req, res) => {
+router.post('/visits', requirePermission('visits:create'), async (req, res) => {
   try {
     const { patientId, poliId, doctorId, complaint } = req.body || {};
     const poliRes = await pool.query('SELECT * FROM polis WHERE id = $1', [poliId]);
@@ -201,11 +278,14 @@ router.post('/visits', requireRoles('RECEPTIONIST', 'ADMIN'), async (req, res) =
   }
 });
 
-router.patch('/visits/:id/call', requireRoles('RECEPTIONIST', 'DOCTOR_GENERAL', 'DOCTOR_DENTAL'), async (req, res) => {
+router.patch('/visits/:id/call', requirePermission('visits:update'), async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM visits WHERE id = $1', [req.params.id]);
     const visit = rows[0];
     if (!visit) return res.status(404).json({ message: 'Kunjungan tidak ditemukan.' });
+    if (visit.status === 'COMPLETED' || visit.status === 'CANCELLED') {
+      return res.status(409).json({ message: 'Kunjungan yang sudah selesai/batal tidak dapat dipanggil.' });
+    }
 
     await pool.query(
       "UPDATE visits SET status = 'WAITING' WHERE poli_id = $1 AND visit_date = $2 AND status = 'CALLED'",
@@ -216,6 +296,40 @@ router.patch('/visits/:id/call', requireRoles('RECEPTIONIST', 'DOCTOR_GENERAL', 
   } catch (err) {
     console.error('[PATCH /visits/:id/call]', err);
     return res.status(500).json({ message: 'Gagal memanggil antrean.' });
+  }
+});
+
+// Soft-Cancel / Void Visit (requires visits:delete, blocked if COMPLETED)
+router.patch('/visits/:id/cancel', requirePermission('visits:delete'), async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 3) {
+      return res.status(400).json({ message: 'Alasan pembatalan kunjungan wajib diisi (min. 3 karakter).' });
+    }
+    const { rows } = await pool.query('SELECT * FROM visits WHERE id = $1', [req.params.id]);
+    const visit = rows[0];
+    if (!visit) return res.status(404).json({ message: 'Kunjungan tidak ditemukan.' });
+    if (visit.status === 'COMPLETED') {
+      return res.status(409).json({
+        message: 'Kunjungan yang sudah selesai diperiksa (COMPLETED) terkunci dan tidak dapat dibatalkan.',
+      });
+    }
+
+    await pool.query(
+      `UPDATE visits
+       SET status = 'CANCELLED', cancelled_reason = $1, cancelled_by = $2, cancelled_at = NOW()
+       WHERE id = $3`,
+      [reason, req.user.name, visit.id]
+    );
+    await recordAudit(
+      req.user,
+      'CANCEL_VISIT',
+      `Membatalkan (VOID) antrean ${visit.queue_number} — Alasan: ${reason}`
+    );
+    return res.json({ id: visit.id, status: 'CANCELLED', cancelledReason: reason });
+  } catch (err) {
+    console.error('[PATCH /visits/:id/cancel]', err);
+    return res.status(500).json({ message: 'Gagal membatalkan kunjungan.' });
   }
 });
 
