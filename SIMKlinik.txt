@@ -1,0 +1,171 @@
+================================================================================
+RANGKUMAN SISTEM SIMKLINIK KESEHATAN (SIMKlinik Sehat Harmoni)
+================================================================================
+
+1. RINGKASAN ARSITEKTUR & TECH STACK
+--------------------------------------------------------------------------------
+- Frontend : React.js, Vite, Tailwind CSS, React Router, TanStack Query, Axios
+             (100% JavaScript .js/.jsx, tanpa TypeScript)
+- Backend  : Node.js, Express.js, JWT (Access + Refresh Token), bcryptjs
+             (100% JavaScript .js, tanpa TypeScript)
+- Database : PostgreSQL 16 (user: root, password: 123456, db: simklinik)
+- Storage  : MinIO S3-Compatible (bucket: klinik-radiology) + fallback lokal
+- Infra    : Docker Compose + Nginx Reverse Proxy (Single Entry Point port 8080)
+
+2. KONTAINER DOCKER & AKSES JARINGAN LOKAL (LAN)
+--------------------------------------------------------------------------------
+Docker Compose menjalankan 4 container dalam 1 bridge network (simklinik-net):
+1) simklinik-postgres  -> PostgreSQL 16 (port host 127.0.0.1:5433 -> 5432)
+2) simklinik-minio     -> MinIO Object Storage (console 127.0.0.1:9091 -> 9001)
+3) simklinik-backend   -> REST API Node.js (127.0.0.1:4000 -> 4000)
+4) simklinik-frontend  -> Nginx SPA + Proxy /api/* (0.0.0.0:8080 -> 80)
+
+URL Akses:
+- Lokal server        : http://localhost:8080
+- Jaringan Lokal LAN  : http://<IP-SERVER>:8080 (contoh: http://192.168.100.14:8080)
+- Layar TV Antrean    : http://<IP-SERVER>:8080/queue-display
+
+Perintah Docker:
+- Jalankan & build    : docker compose up -d --build
+- Cek status          : docker compose ps
+- Hentikan            : docker compose down
+- Buka port Firewall  : New-NetFirewallRule -DisplayName "SIMKlinik LAN 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
+
+3. 8 PERAN RBAC & BATASAN AKSES
+--------------------------------------------------------------------------------
+Seluruh akun demo menggunakan password default: password123
+
+1) ADMIN (@admin)
+   - Route  : /admin/reports, /admin/master, /queue-display
+   - Akses  : Master data (User + Reset Password, Poli, Tindakan/Tarif, Obat,
+              Katalog Lab), Matriks Hak Akses CRUD, Laporan Harian + CSV, Audit Log
+   - Batasan: Tidak mengubah hasil medis yang sudah divalidasi
+
+2) RECEPTIONIST (@resepsionis)
+   - Route  : /reception, /queue-display
+   - Akses  : Cari/daftar/ubah pasien (RM otomatis), buat kunjungan, panggil &
+              cetak antrean, batalkan kunjungan (soft-void dengan alasan wajib)
+   - Batasan: Tidak melihat catatan SOAP detail maupun hasil lab sensitif
+
+3) DOCTOR_GENERAL (@dr.aditya)
+   - Route  : /doctor/general/:visitId
+   - Akses  : Antrean Poli Umum, Form SOAP, tanda vital, autocomplete ICD-10
+              lokal, pilih tindakan, kirim order Lab/Radiologi & resep obat
+   - Batasan: Khusus Poli Umum (Poli-Scope ABAC); tidak validasi lab / serah obat
+
+4) DOCTOR_DENTAL (@drg.nadia)
+   - Route  : /doctor/dental/:visitId
+   - Akses  : Sama seperti Dokter Umum + Odontogram SVG interaktif (32 gigi FDI)
+   - Batasan: Khusus Poli Gigi (Poli-Scope ABAC); tidak validasi lab / serah obat
+
+5) LAB_STAFF (@lab)
+   - Route  : /lab
+   - Akses  : Antrean order lab, input hasil vs nilai rujukan, flag abnormal
+              otomatis (LOW/HIGH/NORMAL), validasi permanen & cetak hasil lab
+   - Batasan: Hanya melihat order lab & alergi terkait, bukan seluruh rekam medis
+
+6) RADIOLOGY_STAFF (@radiologi)
+   - Route  : /radiology
+   - Akses  : Antrean order radiologi, unggah citra JPEG/PNG/PDF ke MinIO,
+              viewer zoom & pan, catatan ekspertise
+   - Batasan: Terbatas pada order radiologi & alergi pasien terkait
+
+7) PHARMACIST (@apoteker)
+   - Route  : /pharmacy
+   - Akses  : Antrean resep, cek stok real-time, konfirmasi serah obat (potong
+              stok otomatis transaksional), peringatan stok minimum, stok masuk
+   - Batasan: Tidak mengubah isi resep dokter (hanya status serah & catatan)
+
+8) CASHIER (@kasir)
+   - Route  : /cashier
+   - Akses  : Tagihan terpadu otomatis (tindakan + lab + radiologi + obat),
+              diskon nominal, bayar (Tunai/QRIS/Transfer), hitung kembalian,
+              cetak struk
+   - Batasan: Tidak mengubah rincian klinis, hanya menutup transaksi pembayaran
+
+4. SISTEM PEMBATASAN HAK AKSES CRUD (PERMISSION MATRIX + ABAC + RULE ENGINE)
+--------------------------------------------------------------------------------
+A. Tabel Database PostgreSQL:
+   - permissions               : Katalog 27 izin granular format resource:action
+   - role_permissions          : Izin bawaan (CREATE / READ / UPDATE / DELETE)
+                                 untuk masing-masing dari 8 peran
+   - user_permission_overrides : Pengecualian khusus per user (ALLOW atau DENY)
+   - audit_logs                : Jejak audit append-only (termasuk ACCESS_DENIED)
+
+B. Daftar 27 Izin Granular (resource:action):
+   - Pasien        : patients:read, patients:create, patients:update, patients:delete
+   - Kunjungan     : visits:read, visits:create, visits:update, visits:delete
+   - Rekam Medis   : soap:read, soap:update
+   - Laboratorium  : lab:read, lab:create, lab:update
+   - Radiologi     : radiology:read, radiology:create, radiology:update
+   - Farmasi       : pharmacy:read, prescriptions:create, stock:create, pharmacy:update
+   - Kasir         : invoices:read, invoices:update
+   - Admin/Master  : master:read, master:create, master:update, reports:read,
+                     permissions:manage
+
+C. Aturan Kepatuhan Medis (Rule Engine):
+   1. Tanpa Hard Delete: Data klinis & transaksi tidak pernah dihapus permanen.
+      Gunakan status CANCELLED (soft-void kunjungan + alasan wajib) atau
+      active = false (soft-delete pasien/master data).
+   2. State-Based Immutability: Data terkunci permanen setelah status COMPLETED
+      (SOAP/Radiologi), VALIDATED (Lab), DISPENSED (Farmasi), dan PAID (Kasir).
+   3. Poli-Scope ABAC: Dokter Umum hanya bisa mengakses/mengubah kunjungan
+      Poli Umum; Dokter Gigi hanya Poli Gigi.
+   4. Field-Level Masking: Resepsionis tidak menerima field soap/odontogram;
+      Staf Lab & Radiologi hanya menerima ringkasan identitas & alergi.
+   5. Defense in Depth:
+      - Frontend: Komponen <Can permission="..."> & hook useAuth().can() +
+                  auto-sync GET /api/auth/me.
+      - Backend : Middleware requirePermission(...) di seluruh endpoint API;
+                  setiap penolakan 403 otomatis dicatat sebagai ACCESS_DENIED
+                  di tabel audit_logs.
+   6. Pengelolaan Lewat UI Admin:
+      Login sebagai Admin -> Master Data Klinik -> Tab "Hak Akses (CRUD)":
+      - Mode 1: Atur centang C/R/U/D per Role (dengan guardrail agar ADMIN
+                tidak bisa mencabut permissions:manage miliknya sendiri).
+      - Mode 2: Override khusus per User (Ikuti Role / ALLOW / DENY).
+
+5. STRUKTUR FOLDER UTAMA
+--------------------------------------------------------------------------------
+f:\klinik-kesehatan\
+├── docker-compose.yml
+├── .env.example
+├── .gitignore
+├── README.md
+├── SIMKlinik.txt
+├── backend\
+│   ├── Dockerfile
+│   ├── package.json
+│   └── src\
+│       ├── index.js
+│       ├── config.js
+│       ├── db\          (pool.js, schema.sql, initDb.js, permissionsCatalog.js)
+│       ├── middleware\  (auth.js)
+│       ├── services\    (storage.js, billing.js)
+│       └── routes\      (auth, queue, reception, doctor, lab, radiology,
+│                         pharmacy, cashier, admin, permissions)
+└── frontend\
+    ├── Dockerfile
+    ├── nginx.conf
+    ├── package.json
+    ├── vite.config.js
+    ├── jsconfig.json
+    ├── tailwind.config.js
+    └── src\
+        ├── app\         (App.jsx, providers.jsx, router.jsx)
+        ├── shared\      (api/, components/ termasuk Can.jsx, hooks/, layouts/, utils/)
+        └── features\    (auth, queue, reception, doctor, lab, radiology,
+                          pharmacy, cashier, admin termasuk PermissionMatrixPanel.jsx)
+
+6. SARAN OPERASIONAL KLINIK DI JARINGAN LOKAL (LAN)
+--------------------------------------------------------------------------------
+1. Tetapkan IP Statis (DHCP Reservation) di router untuk komputer server.
+2. Gunakan nama domain lokal (klinik.local) + reverse proxy HTTPS (Caddy) atau
+   Tailscale / Cloudflare Tunnel bila butuh akses jarak jauh yang aman.
+3. Jalankan server produksi di Mini PC Linux + UPS agar tidak sleep/restart.
+4. Sebelum menyimpan data pasien asli: ganti PGPASSWORD, JWT_ACCESS_SECRET,
+   JWT_REFRESH_SECRET, dan password default akun melalui file .env, serta
+   jadwalkan backup harian PostgreSQL (pg_dump).
+================================================================================
+
+pada admin dashboard di page master data klinik tampilkan table poli, table user, tabel procedure, table lab katalog, table radiology catalog, table medicine, tabel stock mutation, table patient, table visit, table lab order, teble radiology order, table prescription, table invoice
